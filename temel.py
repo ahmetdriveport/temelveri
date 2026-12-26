@@ -16,7 +16,6 @@ stock_filter_file = "data/bist_tum.csv"
 title_filter_file = "data/title.txt"
 summary_filter_file = "data/summary.txt"
 
-
 def normalize_text(s):
     if not s:
         return ""
@@ -25,7 +24,6 @@ def normalize_text(s):
     s = re.sub(r"\s+", "", s)
     return s
 
-
 def load_last_index():
     if os.path.exists(cache_file):
         df = pd.read_csv(cache_file)
@@ -33,11 +31,9 @@ def load_last_index():
             return int(df["last_index"].iloc[0])
     return 0
 
-
 def save_last_index(value):
     df = pd.DataFrame({"last_index": [value]})
     df.to_csv(cache_file, index=False, encoding="utf-8")
-
 
 def send_message(text):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
@@ -48,19 +44,16 @@ def send_message(text):
         payload2 = {"chat_id": CHAT_ID2, "text": text}
         requests.post(url, data=payload2)
 
-
 def load_stock_filters():
     if os.path.exists(stock_filter_file):
-        return set(pd.read_csv(stock_filter_file, encoding="utf-8", usecols=[0]).iloc[:, 0].dropna().str.strip().str.upper())
+        return set(pd.read_csv(stock_filter_file, encoding="utf-8", usecols=[0]).iloc[:,0].dropna().str.strip().str.upper())
     return set()
-
 
 def load_title_filters():
     if os.path.exists(title_filter_file):
         with open(title_filter_file, "r", encoding="utf-8") as f:
             return set(normalize_text(line) for line in f if line.strip())
     return set()
-
 
 def load_summary_filters():
     if os.path.exists(summary_filter_file):
@@ -73,31 +66,10 @@ def load_summary_filters():
             return filters
     return []
 
-
 def parse_stock_codes(raw_code):
     if not raw_code or str(raw_code).strip() == "":
         return []
     return [c.strip().upper() for c in str(raw_code).split(",") if c.strip()]
-
-
-def extract_stock_code_from_attachment(item, basic):
-    title_norm = normalize_text(basic.get("title") or "")
-    if "payalımsatım" not in title_norm and "payalimsatim" not in title_norm:
-        return None
-
-    attachments = basic.get("attachments") or item.get("attachments") or []
-    if not isinstance(attachments, list):
-        return None
-
-    for att in attachments:
-        name = att.get("fileName") if isinstance(att, dict) else str(att)
-        if not name:
-            continue
-        m = re.search(r"([A-Za-z0-9]{3,6})\.pdf\b", name)
-        if m:
-            return m.group(1).upper()
-    return None
-
 
 def filter_rows(rows):
     stock_filters = load_stock_filters()
@@ -130,7 +102,6 @@ def filter_rows(rows):
         accepted.append(row)
     return accepted
 
-
 def run():
     session = requests.Session()
     session.headers.update({"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
@@ -161,11 +132,8 @@ def run():
             basic = item.get("disclosureBasic", {})
             disclosure_index = basic.get("disclosureIndex", 0)
             if disclosure_index > last_index:
-                stock_code = basic.get("stockCode")
-                if not stock_code:
-                    stock_code = extract_stock_code_from_attachment(item, basic)
                 rows.append({
-                    "stockCode": stock_code,
+                    "stockCode": basic.get("stockCode"),
                     "title": basic.get("title"),
                     "publishDate": basic.get("publishDate"),
                     "summary": basic.get("summary"),
@@ -189,7 +157,6 @@ def run():
         send_message(f"Son index: {new_index}\nSon çalıştırma zamanı: {now}")
     else:
         send_message("Yeni bildirim yok.")
-
 
 if __name__ == "__main__":
     run()
