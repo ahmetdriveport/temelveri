@@ -1,16 +1,11 @@
-import json
-import os
-import re
-import unicodedata
-from datetime import datetime
-
-import pandas as pd
+import os, json
 import requests
+import pandas as pd
+from datetime import datetime
+import unicodedata
+import re
 
 secret_value = os.getenv("TOKEN")
-if not secret_value:
-    raise ValueError("TOKEN ortam değişkeni bulunamadı.")
-
 data = json.loads(secret_value)
 TOKEN = data["TOKEN"]
 CHAT_ID = data["CHAT_ID"]
@@ -20,8 +15,6 @@ cache_file = "data/cache.csv"
 stock_filter_file = "data/bist_tum.csv"
 title_filter_file = "data/title.txt"
 summary_filter_file = "data/summary.txt"
-
-CODE_PATTERN = re.compile(r"\b([A-Z0-9]{3,6})\.pdf\b", re.IGNORECASE)
 
 
 def normalize_text(s):
@@ -33,11 +26,6 @@ def normalize_text(s):
     return s
 
 
-def is_pay_alim_satim(title):
-    t = normalize_text(title)
-    return "payalımsatım" in t or "payalimsatim" in t
-
-
 def load_last_index():
     if os.path.exists(cache_file):
         df = pd.read_csv(cache_file)
@@ -47,7 +35,6 @@ def load_last_index():
 
 
 def save_last_index(value):
-    os.makedirs(os.path.dirname(cache_file), exist_ok=True)
     df = pd.DataFrame({"last_index": [value]})
     df.to_csv(cache_file, index=False, encoding="utf-8")
 
@@ -55,30 +42,23 @@ def save_last_index(value):
 def send_message(text):
     url = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
     payload1 = {"chat_id": CHAT_ID, "text": text}
-    requests.post(url, data=payload1, timeout=15)
+    requests.post(url, data=payload1)
 
     if CHAT_ID2:
         payload2 = {"chat_id": CHAT_ID2, "text": text}
-        requests.post(url, data=payload2, timeout=15)
+        requests.post(url, data=payload2)
 
 
 def load_stock_filters():
     if os.path.exists(stock_filter_file):
-        return set(
-            pd.read_csv(stock_filter_file, encoding="utf-8", usecols=[0])
-            .iloc[:, 0]
-            .dropna()
-            .astype(str)
-            .str.strip()
-            .str.upper()
-        )
+        return set(pd.read_csv(stock_filter_file, encoding="utf-8", usecols=[0]).iloc[:, 0].dropna().str.strip().str.upper())
     return set()
 
 
 def load_title_filters():
     if os.path.exists(title_filter_file):
         with open(title_filter_file, "r", encoding="utf-8") as f:
-            return {normalize_text(line) for line in f if line.strip()}
+            return set(normalize_text(line) for line in f if line.strip())
     return set()
 
 
@@ -95,68 +75,27 @@ def load_summary_filters():
 
 
 def parse_stock_codes(raw_code):
-    if raw_code is None or str(raw_code).strip() == "":
+    if not raw_code or str(raw_code).strip() == "":
         return []
     return [c.strip().upper() for c in str(raw_code).split(",") if c.strip()]
 
 
-def extract_code_from_attachments(item, basic):
-    """Ek dosya adlarından (örn. ENDAE.pdf) şirket/hisse kodunu çıkarır."""
-    candidates = []
+def extract_stock_code_from_attachment(item, basic):
+    title_norm = normalize_text(basic.get("title") or "")
+    if "payalımsatım" not in title_norm and "payalimsatim" not in title_norm:
+        return None
 
-    def collect_strings(obj):
-        if isinstance(obj, str):
-            candidates.append(obj)
-        elif isinstance(obj, dict):
-            for k, v in obj.items():
-                if any(
-                    t in str(k).lower()
-                    for t in ("file", "pdf", "attach", "doc", "name", "path", "url")
-                ):
-                    collect_strings(v)
-                elif isinstance(v, (dict, list)):
-                    collect_strings(v)
-        elif isinstance(obj, list):
-            for v in obj:
-                collect_strings(v)
+    attachments = basic.get("attachments") or item.get("attachments") or []
+    if not isinstance(attachments, list):
+        return None
 
-    for container in (basic, item):
-        if isinstance(container, dict):
-            for key in (
-                "attachments",
-                "attachmentList",
-                "files",
-                "documents",
-                "fileList",
-            ):
-                if key in container:
-                    collect_strings(container[key])
-            for key in (
-                "fileName",
-                "pdfFileName",
-                "attachmentName",
-                "documentName",
-            ):
-                if key in container and container[key]:
-                    candidates.append(str(container[key]))
-
-    found = []
-    for text in candidates:
-        for match in CODE_PATTERN.findall(text):
-            code = match.upper()
-            if code not in found:
-                found.append(code)
-    return ", ".join(found) if found else None
-
-
-def resolve_stock_code(item, basic):
-    raw_code = basic.get("stockCode")
-    if raw_code is not None and str(raw_code).strip() != "":
-        return str(raw_code).strip()
-
-    if is_pay_alim_satim(basic.get("title")):
-        return extract_code_from_attachments(item, basic)
-
+    for att in attachments:
+        name = att.get("fileName") if isinstance(att, dict) else str(att)
+        if not name:
+            continue
+        m = re.search(r"([A-Za-z0-9]{3,6})\.pdf\b", name)
+        if m:
+            return m.group(1).upper()
     return None
 
 
@@ -165,19 +104,15 @@ def filter_rows(rows):
     title_filters = load_title_filters()
     summary_filters = load_summary_filters()
     accepted = []
-
     for row in rows:
-        codes = parse_stock_codes(row.get("stockCode"))
-        if codes:
-            if stock_filters:
-                valid = [c for c in codes if c in stock_filters]
-                if not valid:
-                    continue
-                row["stockCode"] = ", ".join(valid)
-            else:
-                row["stockCode"] = ", ".join(codes)
+        codes = parse_stock_codes(row["stockCode"])
+        if not codes:
+            pass
         else:
-            row["stockCode"] = None
+            valid = [c for c in codes if c in stock_filters]
+            if not valid:
+                continue
+            row["stockCode"] = ", ".join(valid)
 
         title = normalize_text(row.get("title") or "")
         if title in title_filters:
@@ -209,12 +144,11 @@ def run():
         "disclosureTypes": None,
         "fundTypes": None,
         "memberTypes": ["IGS"],
-        "mkkMemberOid": None,
+        "mkkMemberOid": None
     }
 
     try:
         r = session.post(url, json=payload, timeout=30)
-        r.raise_for_status()
         data = r.json()
     except Exception as e:
         send_message(f"API hatası: {e}")
@@ -224,34 +158,33 @@ def run():
     rows = []
     if isinstance(data, list):
         for item in data:
-            basic = item.get("disclosureBasic", {}) or {}
+            basic = item.get("disclosureBasic", {})
             disclosure_index = basic.get("disclosureIndex", 0)
             if disclosure_index > last_index:
-                rows.append(
-                    {
-                        "stockCode": resolve_stock_code(item, basic),
-                        "title": basic.get("title"),
-                        "publishDate": basic.get("publishDate"),
-                        "summary": basic.get("summary"),
-                        "disclosureIndex": disclosure_index,
-                    }
-                )
+                stock_code = basic.get("stockCode")
+                if not stock_code:
+                    stock_code = extract_stock_code_from_attachment(item, basic)
+                rows.append({
+                    "stockCode": stock_code,
+                    "title": basic.get("title"),
+                    "publishDate": basic.get("publishDate"),
+                    "summary": basic.get("summary"),
+                    "disclosureIndex": disclosure_index
+                })
 
     rows = filter_rows(rows)
     rows.sort(key=lambda x: x["disclosureIndex"])
 
     if rows:
-        new_index = max(row["disclosureIndex"] for row in rows)
+        new_index = max([row["disclosureIndex"] for row in rows])
         save_last_index(new_index)
         now = datetime.now().strftime("%d %B %Y, %H:%M")
         for row in rows:
             link = f"https://www.kap.org.tr/tr/Bildirim/{row['disclosureIndex']}"
-            msg = (
-                f"{row['stockCode']} | {row['title']}\n"
-                f"{row['publishDate']}\n"
-                f"Özet: {row['summary']}\n"
-                f"Link: {link}\n\n"
-            )
+            msg = (f"{row['stockCode']} | {row['title']}\n"
+                   f"{row['publishDate']}\n"
+                   f"Özet: {row['summary']}\n"
+                   f"Link: {link}\n\n")
             send_message(msg)
         send_message(f"Son index: {new_index}\nSon çalıştırma zamanı: {now}")
     else:
